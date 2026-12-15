@@ -20,7 +20,7 @@ const PORT = process.env.PORT || 3000;
 // CRITICAL FOR RENDER: Trust reverse proxy so rate-limit reads real client IPs
 app.set('trust proxy', 1);
 
-// Canonical non-www domain (100% synced with frontend canonicals, robots.txt & _redirects)
+// Canonical non-www domain (100% synced with frontend canonicals, robots.txt & netlify.toml)
 const SITE_URL = 'https://lawwheelsservices.co.in';
 
 // ==========================================
@@ -120,14 +120,39 @@ mongoose.connect(dbURI)
         process.exit(1);
     });
 
-// Helpers
+// ==========================================
+// HELPERS (CLEAN SLUGS + HTML/MARKDOWN SAFE RENDER)
+// ==========================================
 const slugify = text => String(text || '')
     .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
     .replace(/\s+/g, '-')
-    .replace(/[^\w\-]+/g, '')
-    .replace(/\-\-+/g, '-')
-    .replace(/^-+/, '')
-    .replace(/-+$/, '');
+    .replace(/-+/g, '-')
+    .slice(0, 65)
+    .replace(/^-+|-+$/g, '');
+
+// Generates clean SEO slugs without Date.now() timestamp (appends -2, -3 only if duplicate)
+const generateUniqueSlug = async (title, Model, fallback = 'legal-insight') => {
+    const baseSlug = slugify(title) || fallback;
+    let slug = baseSlug;
+    let counter = 2;
+    while (await Model.exists({ slug })) {
+        slug = `${baseSlug}-${counter}`;
+        counter++;
+    }
+    return slug;
+};
+
+// Safely renders both new SunEditor HTML (preserving tables) and legacy Markdown posts
+const renderPostContent = (raw) => {
+    const str = String(raw || '').trim();
+    if (!str) return '';
+    if (/^<(p|div|h[1-6]|table|ul|ol|blockquote|section|article|figure)\b/i.test(str)) {
+        return str;
+    }
+    return marked.parse(str);
+};
 
 const stripHtml = (html) => String(html || '').replace(/<[^>]*>?/gm, '').trim();
 
@@ -215,7 +240,7 @@ app.get('/sitemap.xml', async (req, res) => {
 // ==========================================
 app.get('/blog/:slug', apiLimiter, async (req, res) => {
     try {
-        const cacheKey = `ssr_blog_v2_${req.params.slug}`;
+        const cacheKey = `ssr_blog_v3_${req.params.slug}`;
         let htmlTemplate = cache.get(cacheKey);
 
         if (!htmlTemplate) {
@@ -234,10 +259,11 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                 </html>`);
             }
 
-            const rawMarkdown = String(post.content || '');
-            const parsedContent = marked.parse(rawMarkdown);
+            const parsedContent = renderPostContent(post.content);
             const plainText = stripHtml(parsedContent).replace(/\s+/g, ' ').trim();
-            const plainTextDesc = plainText.length > 155 ? plainText.substring(0, 155).trim() + '...' : plainText;
+            const fallbackDesc = plainText.length > 155 ? plainText.substring(0, 155).trim() + '...' : plainText;
+            const customSeoDesc = post.seoDescription && String(post.seoDescription).trim();
+            const plainTextDesc = customSeoDesc || fallbackDesc;
             const wordCount = plainText ? plainText.split(/\s+/).filter(Boolean).length : 0;
             const readTimeMins = Math.max(1, Math.ceil(wordCount / 200));
 
@@ -249,6 +275,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             const safeDesc = escapeHtml(plainTextDesc);
             const safeAuthor = escapeHtml(rawAuthor);
             const safeCategory = escapeHtml(rawCategory);
+            const safeImageAlt = escapeHtml((post.imageAlt && String(post.imageAlt).trim()) || rawTitle);
             const fullTitle = `${safeTitle} | Law Wheels Services LLP`;
 
             const imageUrl = post.imageUrl || `${SITE_URL}/lwslogo.png`;
@@ -405,7 +432,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .article-sheet { background: #fff; border: 1px solid rgba(11, 19, 43, 0.1); border-top: 4px solid var(--lws-navy); border-radius: 6px; overflow: hidden; box-shadow: 0 12px 30px rgba(11, 19, 43, 0.04); }
         .article-hero-img { width: 100%; max-height: 460px; object-fit: cover; display: block; border-bottom: 1px solid var(--lws-border); }
         .article-pad { padding: 40px 44px; }
-        .legal-prose { font-size: 1.04rem; line-height: 1.85; color: #1F2937; word-wrap: break-word; }
+        .legal-prose { font-size: 1.04rem; line-height: 1.85; color: #1F2937; word-wrap: break-word; overflow-x: auto; }
         .legal-prose h2, .legal-prose h3, .legal-prose h4 { font-family: 'Playfair Display', serif; color: var(--lws-navy); margin-top: 2rem; margin-bottom: 0.9rem; font-weight: 700; }
         .legal-prose h2 { font-size: 1.65rem; border-bottom: 1px solid var(--lws-border); padding-bottom: 8px; }
         .legal-prose h3 { font-size: 1.35rem; }
@@ -415,6 +442,11 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .legal-prose blockquote { background: var(--lws-cream); border-left: 4px solid var(--lws-gold); padding: 18px 22px; margin: 1.6rem 0; font-style: italic; color: var(--lws-navy); border-radius: 0 6px 6px 0; }
         .legal-prose img { max-width: 100%; height: auto; border-radius: 6px; }
         .legal-prose a { color: #1E3A8A; font-weight: 600; }
+        /* Corporate Table Styling for MS Word / Excel Pasted Tables */
+        .legal-prose table { width: 100%; border-collapse: collapse; margin: 1.7rem 0; font-size: 0.94rem; line-height: 1.6; }
+        .legal-prose th, .legal-prose td { border: 1px solid rgba(11, 19, 43, 0.16); padding: 11px 14px; text-align: left; vertical-align: top; }
+        .legal-prose th { background: var(--lws-navy); color: #fff; font-weight: 600; }
+        .legal-prose tbody tr:nth-child(even) { background: #F8FAFC; }
 
         .cta-band { margin-top: 34px; background: var(--lws-navy); color: #fff; border-left: 4px solid var(--lws-gold); border-radius: 6px; padding: 28px 30px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 18px; }
         .cta-band h3 { font-family: 'Playfair Display', serif; font-size: 1.35rem; margin: 0 0 6px; color: #fff; }
@@ -429,7 +461,11 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .lws-footer { background: #050914; color: #CBD5E1; border-top: 1px solid rgba(197, 160, 89, 0.2); padding: 48px 20px 26px; font-size: 0.88rem; }
         .lws-footer a { color: #94A3B8; text-decoration: none; }
         .lws-footer a:hover { color: #fff; }
-        @media (max-width: 768px) { .article-pad { padding: 24px 20px; } .article-wrap { padding: 28px 14px 60px; } }
+        @media (max-width: 768px) {
+            .article-pad { padding: 24px 20px; }
+            .article-wrap { padding: 28px 14px 60px; }
+            .legal-prose table { display: block; overflow-x: auto; }
+        }
     </style>
 </head>
 <body>
@@ -479,7 +515,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
     <main class="article-wrap">
         <article class="article-sheet">
-            ${post.imageUrl ? `<img src="${safeImageUrl}" class="article-hero-img" alt="${safeTitle}">` : ''}
+            ${post.imageUrl ? `<img src="${safeImageUrl}" class="article-hero-img" alt="${safeImageAlt}">` : ''}
             <div class="article-pad">
                 <div class="legal-prose">
                     ${parsedContent}
@@ -533,7 +569,7 @@ app.get('/share/:slug', (req, res) => {
 });
 
 // ==========================================
-// 7. EXISTING BLOG API ROUTES (100% COMPATIBLE)
+// 7. BLOG API ROUTES (CLEAN SLUGS + EDIT SUPPORT)
 // ==========================================
 app.get('/posts', apiLimiter, async (req, res) => {
     try {
@@ -575,9 +611,10 @@ app.get('/posts/:slug', apiLimiter, async (req, res) => {
         if (!processedPost) {
             const post = await Post.findOne({ slug: req.params.slug });
             if (post) {
-                const parsedHtml = marked.parse(String(post.content || ''));
-                let aiSummary = stripHtml(parsedHtml).substring(0, 160).replace(/\s+/g, ' ').trim();
-                if (aiSummary.length >= 160) aiSummary += '...';
+                const parsedHtml = renderPostContent(post.content);
+                let aiSummary = (post.seoDescription && String(post.seoDescription).trim())
+                    || stripHtml(parsedHtml).substring(0, 160).replace(/\s+/g, ' ').trim();
+                if (!post.seoDescription && aiSummary.length >= 160) aiSummary += '...';
 
                 processedPost = {
                     ...post.toObject(),
@@ -597,13 +634,15 @@ app.get('/posts/:slug', apiLimiter, async (req, res) => {
 
 app.post('/add-post', formLimiter, upload.single('image'), async (req, res) => {
     try {
-        const postSlug = `${slugify(req.body.title)}-${Date.now()}`;
+        const postSlug = await generateUniqueSlug(req.body.title, Post, 'legal-insight');
         const newPost = new Post({
             title: req.body.title,
             slug: postSlug,
             content: req.body.content,
             author: req.body.author,
             category: req.body.category,
+            seoDescription: req.body.seoDescription || '',
+            imageAlt: req.body.imageAlt || '',
             imageUrl: req.file ? req.file.path : null
         });
         const savedPost = await newPost.save();
@@ -612,6 +651,33 @@ app.post('/add-post', formLimiter, upload.single('image'), async (req, res) => {
     } catch (err) {
         if (err.code === 11000) return res.status(409).json({ message: 'Title already exists.' });
         res.status(400).json({ error: 'Error saving post', details: err.message });
+    }
+});
+
+// Preserves existing slug on edit so already-indexed Google URLs never break into 404s
+app.put('/posts/:id', formLimiter, upload.single('image'), async (req, res) => {
+    try {
+        const updateData = {
+            title: req.body.title,
+            content: req.body.content,
+            author: req.body.author,
+            category: req.body.category,
+            seoDescription: req.body.seoDescription || '',
+            imageAlt: req.body.imageAlt || ''
+        };
+        if (req.file) {
+            updateData.imageUrl = req.file.path;
+        }
+        const updatedPost = await Post.findByIdAndUpdate(
+            req.params.id,
+            updateData,
+            { new: true, runValidators: true }
+        );
+        if (!updatedPost) return res.status(404).json({ error: 'Post not found' });
+        cache.flushAll();
+        res.json(updatedPost);
+    } catch (err) {
+        res.status(400).json({ error: 'Error updating post', details: err.message });
     }
 });
 
@@ -626,7 +692,7 @@ app.delete('/posts/:id', formLimiter, async (req, res) => {
 });
 
 // ==========================================
-// 8. EXISTING FEEDBACK / TESTIMONIAL ROUTES (100% COMPATIBLE)
+// 8. FEEDBACK / TESTIMONIAL ROUTES (100% COMPATIBLE)
 // ==========================================
 app.post('/add-feedback', formLimiter, async (req, res) => {
     try {
@@ -690,7 +756,7 @@ app.delete('/feedback/:id', formLimiter, async (req, res) => {
 });
 
 // ==========================================
-// 9. EXISTING CAREERS / JOB PORTAL ROUTES (100% COMPATIBLE)
+// 9. CAREERS / JOB PORTAL ROUTES (CLEAN SLUGS + EDIT SUPPORT)
 // ==========================================
 app.get('/jobs', apiLimiter, async (req, res) => {
     try {
@@ -713,7 +779,7 @@ app.get('/jobs/:slug', apiLimiter, async (req, res) => {
         if (!jobObj) {
             const job = await Job.findOne({ slug: req.params.slug, isActive: true });
             if (job) {
-                jobObj = { ...job.toObject(), description: marked.parse(String(job.description || '')) };
+                jobObj = { ...job.toObject(), description: renderPostContent(job.description) };
                 cache.set(cacheKey, jobObj);
             } else {
                 return res.status(404).json({ error: 'Job not found.' });
@@ -736,13 +802,30 @@ app.get('/admin/jobs', apiLimiter, async (req, res) => {
 
 app.post('/add-job', formLimiter, async (req, res) => {
     try {
-        const jobSlug = `${slugify(req.body.title)}-${Date.now()}`;
+        const jobSlug = await generateUniqueSlug(req.body.title, Job, 'legal-vacancy');
         const newJob = new Job({ ...req.body, slug: jobSlug, isActive: true });
         const savedJob = await newJob.save();
         cache.flushAll();
         res.status(201).json(savedJob);
     } catch (err) {
         res.status(400).json({ error: 'Error saving job post.', details: err.message });
+    }
+});
+
+// Preserves existing slug on edit
+app.put('/jobs/:id', formLimiter, async (req, res) => {
+    try {
+        const { slug, _id, ...updateData } = req.body;
+        const updatedJob = await Job.findByIdAndUpdate(
+            req.params.id,
+            updateData,
+            { new: true, runValidators: true }
+        );
+        if (!updatedJob) return res.status(404).json({ error: 'Job not found' });
+        cache.flushAll();
+        res.json(updatedJob);
+    } catch (err) {
+        res.status(400).json({ error: 'Error updating job post.', details: err.message });
     }
 });
 
