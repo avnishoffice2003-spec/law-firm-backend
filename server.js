@@ -20,7 +20,7 @@ const PORT = process.env.PORT || 3000;
 // CRITICAL FOR RENDER: Trust reverse proxy so rate-limit reads real client IPs
 app.set('trust proxy', 1);
 
-// Canonical non-www .com domain (100% synced with frontend canonicals, robots.txt & Netlify)
+// Canonical non-www .com domains (100% synced with frontend canonicals, robots.txt & Netlify)
 const SITE_URL = (process.env.SITE_URL || 'https://lawwheelsservices.com').replace(/\/+$/, '');
 const AVNISH_URL = 'https://avnish.lawwheelsservices.com';
 
@@ -183,6 +183,7 @@ app.get('/health', (req, res) => {
         status: 'ok',
         service: 'LWS Backend',
         siteUrl: SITE_URL,
+        mode: 'domestic-and-global-seo',
         timestamp: new Date().toISOString()
     });
 });
@@ -192,7 +193,7 @@ app.get('/health', (req, res) => {
 // ==========================================
 app.get('/sitemap.xml', async (req, res) => {
     try {
-        const cacheKey = 'xml_sitemap_v3_com';
+        const cacheKey = 'xml_sitemap_v4_global_com';
         let xml = cache.get(cacheKey);
 
         if (!xml) {
@@ -255,13 +256,13 @@ app.get('/sitemap.xml', async (req, res) => {
 });
 
 // ==========================================
-// 6. FULL SSR BLOG ROUTING (E-E-A-T + GEO/AEO + AI OVERVIEWS READY)
+// 6. FULL SSR BLOG ROUTING (DOMESTIC + GLOBAL SEO, E-E-A-T, GEO & AEO)
 // ==========================================
 app.get('/blog/:slug', apiLimiter, async (req, res) => {
     try {
         const cleanSlug = encodeURIComponent(req.params.slug);
         const cleanCanonicalUrl = `${SITE_URL}/blog/${cleanSlug}`;
-        const cacheKey = `ssr_blog_v4_com_${req.params.slug}`;
+        const cacheKey = `ssr_blog_v5_global_com_${req.params.slug}`;
         let htmlTemplate = cache.get(cacheKey);
 
         if (!htmlTemplate) {
@@ -307,20 +308,33 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                 ? new Date(post.createdAt).toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: 'numeric' })
                 : 'Recent Publication';
 
+            // Author E-E-A-T mapping
             const isAvnish = /avnish/i.test(rawAuthor);
+            const isSurender = /surender/i.test(rawAuthor);
             const authorUrl = isAvnish ? `${AVNISH_URL}/leadership` : `${SITE_URL}/about`;
             const authorJobTitle = isAvnish
-                ? 'Advocate & Practicing Company Secretary (ACS), Designated Partner'
-                : 'Legal Author, Law Wheels Services LLP';
+                ? 'Advocate & Practicing Company Secretary (ACS), Founder & Designated Partner'
+                : isSurender
+                    ? 'Advocate (LL.B., LL.M., B.Com.), Co-Founder'
+                    : 'Legal Author, Law Wheels Services LLP';
 
-            // Unified Knowledge Graph Schema (BlogPosting + WebPage + BreadcrumbList + Organization/LegalService)
+            // Unified Global + Domestic Knowledge Graph Schema
             const schema = {
                 '@context': 'https://schema.org',
                 '@graph': [
                     {
+                        '@type': 'WebSite',
+                        '@id': `${SITE_URL}/#website`,
+                        'url': `${SITE_URL}/`,
+                        'name': 'Law Wheels Services LLP',
+                        'inLanguage': 'en',
+                        'publisher': { '@id': `${SITE_URL}/#organization` }
+                    },
+                    {
                         '@type': ['LegalService', 'Organization'],
                         '@id': `${SITE_URL}/#organization`,
                         'name': 'Law Wheels Services LLP',
+                        'legalName': 'Law Wheels Services LLP',
                         'url': `${SITE_URL}/`,
                         'telephone': '+91-8126828661',
                         'email': 'legal@lawwheelsservices.co.in',
@@ -333,14 +347,45 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                             '@type': 'ProfessionalService',
                             'name': 'Avnish S & Associates',
                             'url': `${AVNISH_URL}/`
-                        }
+                        },
+                        'contactPoint': [
+                            {
+                                '@type': 'ContactPoint',
+                                'telephone': '+91-8126828661',
+                                'email': 'legal@lawwheelsservices.co.in',
+                                'contactType': 'customer service',
+                                'areaServed': 'IN',
+                                'availableLanguage': ['English', 'Hindi']
+                            },
+                            {
+                                '@type': 'ContactPoint',
+                                'telephone': '+91-8126828661',
+                                'email': 'legal@lawwheelsservices.co.in',
+                                'contactType': 'NRI & International Legal Desk',
+                                'areaServed': ['US', 'AE', 'GB', 'CA', 'SG', 'AU', 'IN'],
+                                'availableLanguage': ['English', 'Hindi']
+                            }
+                        ],
+                        'areaServed': [
+                            { '@type': 'City', 'name': 'Noida' },
+                            { '@type': 'City', 'name': 'Greater Noida' },
+                            { '@type': 'AdministrativeArea', 'name': 'YEIDA' },
+                            { '@type': 'State', 'name': 'Uttar Pradesh' },
+                            { '@type': 'Country', 'name': 'India' },
+                            { '@type': 'Country', 'name': 'United States' },
+                            { '@type': 'Country', 'name': 'United Arab Emirates' },
+                            { '@type': 'Country', 'name': 'United Kingdom' },
+                            { '@type': 'Country', 'name': 'Canada' },
+                            { '@type': 'Country', 'name': 'Singapore' },
+                            { '@type': 'Country', 'name': 'Australia' }
+                        ]
                     },
                     {
                         '@type': 'WebPage',
                         '@id': cleanCanonicalUrl,
                         'url': cleanCanonicalUrl,
                         'name': rawTitle,
-                        'inLanguage': 'en-IN',
+                        'inLanguage': 'en',
                         'isPartOf': { '@id': `${SITE_URL}/#website` }
                     },
                     {
@@ -351,7 +396,8 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                         'description': plainTextDesc,
                         'image': [imageUrl],
                         'articleSection': rawCategory,
-                        'inLanguage': 'en-IN',
+                        'about': rawCategory,
+                        'inLanguage': 'en',
                         'isAccessibleForFree': true,
                         'wordCount': wordCount,
                         'datePublished': publishDate,
@@ -384,7 +430,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             const safeSchemaJson = JSON.stringify(schema).replace(/</g, '\\u003c');
 
             htmlTemplate = `<!DOCTYPE html>
-<html lang="en-IN">
+<html lang="en">
 <head>
     <!-- Google Tag Manager -->
     <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
@@ -410,6 +456,8 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
     <meta name="author" content="${safeAuthor}">
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
     <link rel="canonical" href="${cleanCanonicalUrl}">
+    <link rel="alternate" hreflang="en" href="${cleanCanonicalUrl}">
+    <link rel="alternate" hreflang="x-default" href="${cleanCanonicalUrl}">
 
     <!-- Favicons -->
     <link rel="apple-touch-icon" sizes="180x180" href="${SITE_URL}/apple-touch-icon.png">
@@ -417,8 +465,14 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
     <link rel="icon" type="image/png" sizes="16x16" href="${SITE_URL}/favicon-16x16.png">
     <link rel="icon" type="image/x-icon" href="${SITE_URL}/favicon.ico">
 
-    <!-- Open Graph, Article Freshness & Twitter Meta -->
+    <!-- Open Graph, Global Multi-Region & Article Freshness Meta -->
     <meta property="og:locale" content="en_IN">
+    <meta property="og:locale:alternate" content="en_US">
+    <meta property="og:locale:alternate" content="en_GB">
+    <meta property="og:locale:alternate" content="en_CA">
+    <meta property="og:locale:alternate" content="en_SG">
+    <meta property="og:locale:alternate" content="en_AE">
+    <meta property="og:locale:alternate" content="en_AU">
     <meta property="og:title" content="${fullTitle}">
     <meta property="og:description" content="${safeDesc}">
     <meta property="og:image" content="${safeImageUrl}">
@@ -583,7 +637,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                 <div class="cta-band">
                     <div>
                         <h3>Require Legal Counsel on This Matter?</h3>
-                        <p>Engage Law Wheels Services LLP for Title Due Diligence, Sale Deed Registration, Noida/GNIDA/YEIDA Authority Compliances, UP-RERA, or NRI Tax &amp; FEMA Advisory.</p>
+                        <p>Engage Law Wheels Services LLP for Title Due Diligence, Sale Deed Registration, Noida/GNIDA/YEIDA Authority Compliances, UP-RERA, or Global NRI Tax &amp; FEMA Advisory.</p>
                     </div>
                     <a href="${SITE_URL}/contact" class="btn-nav-solid" style="padding:11px 20px;">Schedule Consultation</a>
                 </div>
@@ -604,7 +658,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         <div class="lws-container text-center">
             <p class="mb-2 text-white fw-bold" style="font-family:'Montserrat',sans-serif;letter-spacing:0.6px;">LAW WHEELS SERVICES LLP — Corporate Real Estate Consultants</p>
             <p class="mb-2 small">Head Office: Office No. T-93F, 2nd Floor, Galaxy Blue Sapphire Plaza, Sector-4, Greater Noida West – 201308 &nbsp;|&nbsp; Noida Chamber: Chamber No. 72, Sub-Registrar Office, Sector-33, Noida – 201301</p>
-            <p class="mb-2 small"><a href="tel:+918126828661">+91 8126828661</a> &nbsp;|&nbsp; <a href="mailto:legal@lawwheelsservices.co.in">legal@lawwheelsservices.co.in</a> &nbsp;|&nbsp; <a href="${SITE_URL}/nri-desk">NRI Help Desk</a> &nbsp;|&nbsp; <a href="${SITE_URL}/services">Practice Areas</a> &nbsp;|&nbsp; <a href="${AVNISH_URL}/">Avnish S &amp; Associates (CS Wing)</a></p>
+            <p class="mb-2 small"><a href="tel:+918126828661">+91 8126828661</a> &nbsp;|&nbsp; <a href="mailto:legal@lawwheelsservices.co.in">legal@lawwheelsservices.co.in</a> &nbsp;|&nbsp; <a href="${SITE_URL}/nri-desk">Global NRI Help Desk</a> &nbsp;|&nbsp; <a href="${SITE_URL}/services">Practice Areas</a> &nbsp;|&nbsp; <a href="${AVNISH_URL}/">Avnish S &amp; Associates (CS Wing)</a></p>
             <p class="mb-0 small" style="color:#64748B;">&copy; 2026 LAW WHEELS SERVICES LLP. All Rights Reserved.</p>
         </div>
     </footer>
