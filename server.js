@@ -133,20 +133,26 @@ mongoose.connect(dbURI)
     });
 
 // ==========================================
-// HELPERS (CLEAN SLUGS + HTML/MARKDOWN SAFE RENDER)
+// HELPERS (WORD-BOUNDARY SLUGS + FAQ EXTRACTOR + SAFE RENDER)
 // ==========================================
-const slugify = text => String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
-    .trim()
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .slice(0, 65)
-    .replace(/^-+|-+$/g, '');
+
+// Word-boundary slugifier (up to 110 chars — never chops words in half)
+const slugify = text => {
+    const clean = String(text || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9\s-]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-');
+    if (clean.length <= 110) return clean.replace(/^-+|-+$/g, '');
+    const cut = clean.slice(0, 110);
+    const lastDash = cut.lastIndexOf('-');
+    return (lastDash > 20 ? cut.slice(0, lastDash) : cut).replace(/^-+|-+$/g, '');
+};
 
 // Generates clean SEO slugs without Date.now() timestamp (appends -2, -3 only if duplicate)
-const generateUniqueSlug = async (title, Model, fallback = 'legal-insight') => {
-    const baseSlug = slugify(title) || fallback;
+const generateUniqueSlug = async (titleOrCustomSlug, Model, fallback = 'legal-insight') => {
+    const baseSlug = slugify(titleOrCustomSlug) || fallback;
     let slug = baseSlug;
     let counter = 2;
     while (await Model.exists({ slug })) {
@@ -166,7 +172,7 @@ const renderPostContent = (raw) => {
     return marked.parse(str);
 };
 
-const stripHtml = (html) => String(html || '').replace(/<[^>]*>?/gm, '').trim();
+const stripHtml = (html) => String(html || '').replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim();
 
 const escapeHtml = (str) => String(str || '')
     .replace(/&/g, '&amp;')
@@ -177,6 +183,28 @@ const escapeHtml = (str) => String(str || '')
 
 const escapeRegex = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// Auto-extracts structured Q&As from <h3>Question?</h3><p>Answer</p> blocks for Google AEO/GEO FAQPage Schema
+const extractFaqsFromHtml = (html) => {
+    const faqs = [];
+    const regex = /<h[34][^>]*>([\s\S]*?)<\/h[34]>\s*<p[^>]*>([\s\S]*?)<\/p>/gi;
+    let match;
+    while ((match = regex.exec(String(html || ''))) !== null && faqs.length < 10) {
+        const q = stripHtml(match[1]).replace(/^\d+[\.)]\s*/, '').trim();
+        const a = stripHtml(match[2]).trim();
+        if (q.endsWith('?') && q.length >= 15 && a.length >= 25) {
+            faqs.push({
+                '@type': 'Question',
+                'name': q,
+                'acceptedAnswer': {
+                    '@type': 'Answer',
+                    'text': a
+                }
+            });
+        }
+    }
+    return faqs;
+};
+
 // Lightweight Keep-Alive Health Check (Use with UptimeRobot / cron-job.org)
 app.get('/health', (req, res) => {
     res.status(200).json({
@@ -184,6 +212,7 @@ app.get('/health', (req, res) => {
         service: 'LWS Backend',
         siteUrl: SITE_URL,
         mode: 'domestic-and-global-seo',
+        version: 'final-com-seo-aeo-geo',
         timestamp: new Date().toISOString()
     });
 });
@@ -193,7 +222,7 @@ app.get('/health', (req, res) => {
 // ==========================================
 app.get('/sitemap.xml', async (req, res) => {
     try {
-        const cacheKey = 'xml_sitemap_v4_global_com';
+        const cacheKey = 'xml_sitemap_v5_final_com';
         let xml = cache.get(cacheKey);
 
         if (!xml) {
@@ -256,13 +285,13 @@ app.get('/sitemap.xml', async (req, res) => {
 });
 
 // ==========================================
-// 6. FULL SSR BLOG ROUTING (DOMESTIC + GLOBAL SEO, E-E-A-T, GEO & AEO)
+// 6. FULL SSR BLOG ROUTING (DOMESTIC + GLOBAL SEO, AUTO-FAQ AEO, SMART CTAs & VIRAL SHARE)
 // ==========================================
 app.get('/blog/:slug', apiLimiter, async (req, res) => {
     try {
         const cleanSlug = encodeURIComponent(req.params.slug);
         const cleanCanonicalUrl = `${SITE_URL}/blog/${cleanSlug}`;
-        const cacheKey = `ssr_blog_v5_global_com_${req.params.slug}`;
+        const cacheKey = `ssr_blog_v6_final_com_${req.params.slug}`;
         let htmlTemplate = cache.get(cacheKey);
 
         if (!htmlTemplate) {
@@ -282,7 +311,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             }
 
             const parsedContent = renderPostContent(post.content);
-            const plainText = stripHtml(parsedContent).replace(/\s+/g, ' ').trim();
+            const plainText = stripHtml(parsedContent);
             const fallbackDesc = plainText.length > 155 ? plainText.substring(0, 155).trim() + '...' : plainText;
             const customSeoDesc = post.seoDescription && String(post.seoDescription).trim();
             const plainTextDesc = customSeoDesc || fallbackDesc;
@@ -291,7 +320,9 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
             const rawTitle = post.title || 'Legal Publication';
             const rawAuthor = post.author || 'Adv. Avnish Sharma';
-            const rawCategory = post.category ? String(post.category).replace(/-/g, ' ') : 'Real Estate & Law';
+            const rawCategory = post.category ? String(post.category).replace(/-/g, ' ').trim() : 'Property & Real Estate';
+            const categoryUrlParam = encodeURIComponent(rawCategory.replace(/\s+/g, '-'));
+            const categoryHref = `${SITE_URL}/category?name=${categoryUrlParam}`;
 
             const safeTitle = escapeHtml(rawTitle);
             const safeDesc = escapeHtml(plainTextDesc);
@@ -311,123 +342,163 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             // Author E-E-A-T mapping
             const isAvnish = /avnish/i.test(rawAuthor);
             const isSurender = /surender/i.test(rawAuthor);
-            const authorUrl = isAvnish ? `${AVNISH_URL}/leadership` : `${SITE_URL}/about`;
+            const authorUrl = isAvnish
+                ? `${AVNISH_URL}/leadership`
+                : isSurender
+                    ? `${SITE_URL}/about#surender-sharma`
+                    : `${SITE_URL}/about`;
             const authorJobTitle = isAvnish
                 ? 'Advocate & Practicing Company Secretary (ACS), Founder & Designated Partner'
                 : isSurender
                     ? 'Advocate (LL.B., LL.M., B.Com.), Co-Founder'
                     : 'Legal Author, Law Wheels Services LLP';
 
-            // Unified Global + Domestic Knowledge Graph Schema
-            const schema = {
-                '@context': 'https://schema.org',
-                '@graph': [
-                    {
-                        '@type': 'WebSite',
-                        '@id': `${SITE_URL}/#website`,
-                        'url': `${SITE_URL}/`,
-                        'name': 'Law Wheels Services LLP',
-                        'inLanguage': 'en',
-                        'publisher': { '@id': `${SITE_URL}/#organization` }
-                    },
-                    {
-                        '@type': ['LegalService', 'Organization'],
-                        '@id': `${SITE_URL}/#organization`,
-                        'name': 'Law Wheels Services LLP',
-                        'legalName': 'Law Wheels Services LLP',
-                        'url': `${SITE_URL}/`,
-                        'telephone': '+91-8126828661',
-                        'email': 'legal@lawwheelsservices.co.in',
-                        'logo': {
-                            '@type': 'ImageObject',
-                            '@id': `${SITE_URL}/#logo`,
-                            'url': `${SITE_URL}/lwslogo.png`
-                        },
-                        'subOrganization': {
-                            '@type': 'ProfessionalService',
-                            'name': 'Avnish S & Associates',
-                            'url': `${AVNISH_URL}/`
-                        },
-                        'contactPoint': [
-                            {
-                                '@type': 'ContactPoint',
-                                'telephone': '+91-8126828661',
-                                'email': 'legal@lawwheelsservices.co.in',
-                                'contactType': 'customer service',
-                                'areaServed': 'IN',
-                                'availableLanguage': ['English', 'Hindi']
-                            },
-                            {
-                                '@type': 'ContactPoint',
-                                'telephone': '+91-8126828661',
-                                'email': 'legal@lawwheelsservices.co.in',
-                                'contactType': 'NRI & International Legal Desk',
-                                'areaServed': ['US', 'AE', 'GB', 'CA', 'SG', 'AU', 'IN'],
-                                'availableLanguage': ['English', 'Hindi']
-                            }
-                        ],
-                        'areaServed': [
-                            { '@type': 'City', 'name': 'Noida' },
-                            { '@type': 'City', 'name': 'Greater Noida' },
-                            { '@type': 'AdministrativeArea', 'name': 'YEIDA' },
-                            { '@type': 'State', 'name': 'Uttar Pradesh' },
-                            { '@type': 'Country', 'name': 'India' },
-                            { '@type': 'Country', 'name': 'United States' },
-                            { '@type': 'Country', 'name': 'United Arab Emirates' },
-                            { '@type': 'Country', 'name': 'United Kingdom' },
-                            { '@type': 'Country', 'name': 'Canada' },
-                            { '@type': 'Country', 'name': 'Singapore' },
-                            { '@type': 'Country', 'name': 'Australia' }
-                        ]
-                    },
-                    {
-                        '@type': 'WebPage',
-                        '@id': cleanCanonicalUrl,
-                        'url': cleanCanonicalUrl,
-                        'name': rawTitle,
-                        'inLanguage': 'en',
-                        'isPartOf': { '@id': `${SITE_URL}/#website` }
-                    },
-                    {
-                        '@type': 'BlogPosting',
-                        '@id': `${cleanCanonicalUrl}#article`,
-                        'mainEntityOfPage': { '@id': cleanCanonicalUrl },
-                        'headline': rawTitle,
-                        'description': plainTextDesc,
-                        'image': [imageUrl],
-                        'articleSection': rawCategory,
-                        'about': rawCategory,
-                        'inLanguage': 'en',
-                        'isAccessibleForFree': true,
-                        'wordCount': wordCount,
-                        'datePublished': publishDate,
-                        'dateModified': modifiedDate,
-                        'speakable': {
-                            '@type': 'SpeakableSpecification',
-                            'cssSelector': ['.article-h1', '.legal-prose p:first-of-type']
-                        },
-                        'author': {
-                            '@type': 'Person',
-                            'name': rawAuthor,
-                            'jobTitle': authorJobTitle,
-                            'url': authorUrl,
-                            'worksFor': { '@id': `${SITE_URL}/#organization` }
-                        },
-                        'publisher': { '@id': `${SITE_URL}/#organization` }
-                    },
-                    {
-                        '@type': 'BreadcrumbList',
-                        '@id': `${cleanCanonicalUrl}#breadcrumb`,
-                        'itemListElement': [
-                            { '@type': 'ListItem', 'position': 1, 'name': 'Home', 'item': `${SITE_URL}/` },
-                            { '@type': 'ListItem', 'position': 2, 'name': 'Legal Insights', 'item': `${SITE_URL}/blog` },
-                            { '@type': 'ListItem', 'position': 3, 'name': rawTitle, 'item': cleanCanonicalUrl }
-                        ]
-                    }
-                ]
-            };
+            // Contextual Conversion CTA Routing (NRI vs Corporate CS Wing vs Real Estate)
+            const isNriPost = /\b(nri|fema|15cb|15ca|197|repatriat|overseas|poa|non-resident|nro|nre|oci)\b/i.test(`${rawCategory} ${rawTitle}`);
+            const isCorporatePost = /\b(corporate|startup|fdi|rbi|mca|secretarial|company secretary|incorporation)\b/i.test(rawCategory);
 
-            const safeSchemaJson = JSON.stringify(schema).replace(/</g, '\\u003c');
+            let ctaHeading = 'Require Legal Counsel on This Matter?';
+            let ctaBody = 'Engage Law Wheels Services LLP for 30-Year Title Due Diligence, Sale Deed Registration, Noida/GNIDA/YEIDA Authority Compliances, UP-RERA, or Global NRI Tax &amp; FEMA Advisory.';
+            let ctaPrimaryHref = `${SITE_URL}/contact`;
+            let ctaPrimaryLabel = 'Schedule Consultation';
+
+            if (isNriPost) {
+                ctaHeading = 'Managing Indian Property from the US, UAE, UK, Canada, Singapore or Australia?';
+                ctaBody = 'Our dedicated Global NRI Help Desk executes Embassy-attested POA property transfers, Section 197 Lower TDS Certificates, Commercial Rent GST, and FEMA Form 15CB/15CA NRO-to-NRE repatriation remotely.';
+                ctaPrimaryHref = `${SITE_URL}/nri-desk`;
+                ctaPrimaryLabel = 'Open Global NRI Help Desk';
+            } else if (isCorporatePost) {
+                ctaHeading = 'Need Corporate Governance, FDI, or RBI/FEMA Secretarial Advisory?';
+                ctaBody = 'Connect with our ICSI-registered Practicing Company Secretary wing, Avnish S &amp; Associates, for Indian Subsidiary Setup, FC-GPR/FC-TRS filings, and MCA board governance.';
+                ctaPrimaryHref = `${AVNISH_URL}/`;
+                ctaPrimaryLabel = 'Visit Avnish S & Associates';
+            }
+
+            // Viral Share Links (.com canonical)
+            const waConsultHref = `https://wa.me/918126828661?text=${encodeURIComponent('Hello Law Wheels Services LLP, I read your legal article: ' + rawTitle + ' (' + cleanCanonicalUrl + ') and would like a consultation.')}`;
+            const waShareHref = `https://wa.me/?text=${encodeURIComponent(rawTitle + ' — ' + cleanCanonicalUrl)}`;
+            const liShareHref = `https://www.linkedin.com/sharing/share-offsite/?url=${encodeURIComponent(cleanCanonicalUrl)}`;
+            const xShareHref = `https://twitter.com/intent/tweet?text=${encodeURIComponent(rawTitle)}&url=${encodeURIComponent(cleanCanonicalUrl)}`;
+
+            // Auto-extracted FAQs for AEO/GEO Rich Snippets
+            const extractedFaqs = extractFaqsFromHtml(parsedContent);
+
+            // Unified Global + Domestic Knowledge Graph Schema
+            const graphNodes = [
+                {
+                    '@type': 'WebSite',
+                    '@id': `${SITE_URL}/#website`,
+                    'url': `${SITE_URL}/`,
+                    'name': 'Law Wheels Services LLP',
+                    'inLanguage': 'en',
+                    'publisher': { '@id': `${SITE_URL}/#organization` }
+                },
+                {
+                    '@type': ['LegalService', 'Organization'],
+                    '@id': `${SITE_URL}/#organization`,
+                    'name': 'Law Wheels Services LLP',
+                    'legalName': 'Law Wheels Services LLP',
+                    'url': `${SITE_URL}/`,
+                    'telephone': '+91-8126828661',
+                    'email': 'legal@lawwheelsservices.co.in',
+                    'logo': {
+                        '@type': 'ImageObject',
+                        '@id': `${SITE_URL}/#logo`,
+                        'url': `${SITE_URL}/lwslogo.png`
+                    },
+                    'subOrganization': {
+                        '@type': 'ProfessionalService',
+                        'name': 'Avnish S & Associates',
+                        'url': `${AVNISH_URL}/`
+                    },
+                    'contactPoint': [
+                        {
+                            '@type': 'ContactPoint',
+                            'telephone': '+91-8126828661',
+                            'email': 'legal@lawwheelsservices.co.in',
+                            'contactType': 'customer service',
+                            'areaServed': 'IN',
+                            'availableLanguage': ['English', 'Hindi']
+                        },
+                        {
+                            '@type': 'ContactPoint',
+                            'telephone': '+91-8126828661',
+                            'email': 'legal@lawwheelsservices.co.in',
+                            'contactType': 'NRI & International Legal Desk',
+                            'areaServed': ['US', 'AE', 'GB', 'CA', 'SG', 'AU', 'IN'],
+                            'availableLanguage': ['English', 'Hindi']
+                        }
+                    ],
+                    'areaServed': [
+                        { '@type': 'City', 'name': 'Noida' },
+                        { '@type': 'City', 'name': 'Greater Noida' },
+                        { '@type': 'AdministrativeArea', 'name': 'YEIDA' },
+                        { '@type': 'State', 'name': 'Uttar Pradesh' },
+                        { '@type': 'Country', 'name': 'India' },
+                        { '@type': 'Country', 'name': 'United States' },
+                        { '@type': 'Country', 'name': 'United Arab Emirates' },
+                        { '@type': 'Country', 'name': 'United Kingdom' },
+                        { '@type': 'Country', 'name': 'Canada' },
+                        { '@type': 'Country', 'name': 'Singapore' },
+                        { '@type': 'Country', 'name': 'Australia' }
+                    ]
+                },
+                {
+                    '@type': 'WebPage',
+                    '@id': cleanCanonicalUrl,
+                    'url': cleanCanonicalUrl,
+                    'name': rawTitle,
+                    'inLanguage': 'en',
+                    'isPartOf': { '@id': `${SITE_URL}/#website` }
+                },
+                {
+                    '@type': 'BlogPosting',
+                    '@id': `${cleanCanonicalUrl}#article`,
+                    'mainEntityOfPage': { '@id': cleanCanonicalUrl },
+                    'headline': rawTitle,
+                    'description': plainTextDesc,
+                    'image': [imageUrl],
+                    'articleSection': rawCategory,
+                    'about': rawCategory,
+                    'inLanguage': 'en',
+                    'isAccessibleForFree': true,
+                    'wordCount': wordCount,
+                    'datePublished': publishDate,
+                    'dateModified': modifiedDate,
+                    'speakable': {
+                        '@type': 'SpeakableSpecification',
+                        'cssSelector': ['.article-h1', '.legal-prose p:first-of-type']
+                    },
+                    'author': {
+                        '@type': 'Person',
+                        'name': rawAuthor,
+                        'jobTitle': authorJobTitle,
+                        'url': authorUrl,
+                        'worksFor': { '@id': `${SITE_URL}/#organization` }
+                    },
+                    'publisher': { '@id': `${SITE_URL}/#organization` }
+                },
+                {
+                    '@type': 'BreadcrumbList',
+                    '@id': `${cleanCanonicalUrl}#breadcrumb`,
+                    'itemListElement': [
+                        { '@type': 'ListItem', 'position': 1, 'name': 'Home', 'item': `${SITE_URL}/` },
+                        { '@type': 'ListItem', 'position': 2, 'name': 'Legal Insights', 'item': `${SITE_URL}/blog` },
+                        { '@type': 'ListItem', 'position': 3, 'name': rawCategory, 'item': categoryHref },
+                        { '@type': 'ListItem', 'position': 4, 'name': rawTitle, 'item': cleanCanonicalUrl }
+                    ]
+                }
+            ];
+
+            if (extractedFaqs.length >= 2) {
+                graphNodes.push({
+                    '@type': 'FAQPage',
+                    '@id': `${cleanCanonicalUrl}#faq`,
+                    'mainEntity': extractedFaqs
+                });
+            }
+
+            const safeSchemaJson = JSON.stringify({ '@context': 'https://schema.org', '@graph': graphNodes }).replace(/</g, '\\u003c');
 
             htmlTemplate = `<!DOCTYPE html>
 <html lang="en">
@@ -534,11 +605,20 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .article-banner-inner { max-width: 960px; margin: 0 auto; }
         .lws-breadcrumb { display: flex; flex-wrap: wrap; gap: 8px; font-size: 0.8rem; color: #94A3B8; margin-bottom: 18px; }
         .lws-breadcrumb a { color: var(--lws-gold-light); text-decoration: none; }
-        .article-cat-pill { display: inline-block; background: rgba(197, 160, 89, 0.16); border: 1px solid rgba(197, 160, 89, 0.45); color: var(--lws-gold-light); font-family: 'Montserrat', sans-serif; font-size: 0.7rem; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; padding: 4px 12px; border-radius: 4px; margin-bottom: 14px; }
+        .article-cat-pill { display: inline-block; background: rgba(197, 160, 89, 0.16); border: 1px solid rgba(197, 160, 89, 0.45); color: var(--lws-gold-light); font-family: 'Montserrat', sans-serif; font-size: 0.7rem; font-weight: 700; letter-spacing: 1.2px; text-transform: uppercase; padding: 4px 12px; border-radius: 4px; margin-bottom: 14px; text-decoration: none; }
+        .article-cat-pill:hover { background: var(--lws-gold); color: var(--lws-navy-dark); }
         .article-h1 { font-family: 'Playfair Display', serif; font-size: clamp(1.9rem, 3.8vw, 2.9rem); font-weight: 700; line-height: 1.2; color: #fff; margin-bottom: 18px; }
+        .article-meta-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; }
         .article-meta { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.86rem; color: #CBD5E1; }
         .article-meta i { color: var(--lws-gold); margin-right: 6px; }
         .article-meta a { color: #fff; text-decoration: underline; text-decoration-color: rgba(197, 160, 89, 0.6); }
+
+        /* Viral Share Strip */
+        .share-bar { display: inline-flex; align-items: center; gap: 8px; }
+        .share-btn { width: 34px; height: 34px; border-radius: 5px; border: 1px solid rgba(197, 160, 89, 0.4); background: rgba(255,255,255,0.06); color: var(--lws-gold-light); display: inline-flex; align-items: center; justify-content: center; text-decoration: none; font-size: 0.86rem; cursor: pointer; transition: all 0.2s; }
+        .share-btn:hover { background: var(--lws-gold); color: var(--lws-navy-dark); border-color: var(--lws-gold); }
+        .share-btn-light { border-color: rgba(11,19,43,0.18); background: var(--lws-ivory); color: var(--lws-navy); }
+        .share-btn-light:hover { background: var(--lws-navy); color: var(--lws-gold-light); border-color: var(--lws-navy); }
 
         /* Article Paper */
         .article-wrap { max-width: 960px; margin: 0 auto; padding: 44px 20px 80px; }
@@ -555,7 +635,6 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .legal-prose blockquote { background: var(--lws-cream); border-left: 4px solid var(--lws-gold); padding: 18px 22px; margin: 1.6rem 0; font-style: italic; color: var(--lws-navy); border-radius: 0 6px 6px 0; }
         .legal-prose img { max-width: 100%; height: auto; border-radius: 6px; }
         .legal-prose a { color: #1E3A8A; font-weight: 600; }
-        /* Corporate Table Styling for MS Word / Excel Pasted Tables */
         .legal-prose table { width: 100%; border-collapse: collapse; margin: 1.7rem 0; font-size: 0.94rem; line-height: 1.6; }
         .legal-prose th, .legal-prose td { border: 1px solid rgba(11, 19, 43, 0.16); padding: 11px 14px; text-align: left; vertical-align: top; }
         .legal-prose th { background: var(--lws-navy); color: #fff; font-weight: 600; }
@@ -614,14 +693,22 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
                 <span>/</span>
                 <a href="${SITE_URL}/blog">Legal Insights</a>
                 <span>/</span>
-                <span>${safeCategory}</span>
+                <a href="${escapeHtml(categoryHref)}">${safeCategory}</a>
             </nav>
-            <span class="article-cat-pill">${safeCategory}</span>
+            <a href="${escapeHtml(categoryHref)}" class="article-cat-pill">${safeCategory}</a>
             <h1 class="article-h1">${safeTitle}</h1>
-            <div class="article-meta">
-                <span><i class="fas fa-user-tie"></i> <a href="${escapeHtml(authorUrl)}" rel="author"><strong>${safeAuthor}</strong></a></span>
-                <span><i class="far fa-calendar-alt"></i> <time datetime="${publishDate}">${escapeHtml(displayDate)}</time></span>
-                <span><i class="far fa-clock"></i> ${readTimeMins} min read</span>
+            <div class="article-meta-row">
+                <div class="article-meta">
+                    <span><i class="fas fa-user-tie"></i> <a href="${escapeHtml(authorUrl)}" rel="author"><strong>${safeAuthor}</strong></a></span>
+                    <span><i class="far fa-calendar-alt"></i> <time datetime="${publishDate}">${escapeHtml(displayDate)}</time></span>
+                    <span><i class="far fa-clock"></i> ${readTimeMins} min read</span>
+                </div>
+                <div class="share-bar" aria-label="Share this briefing">
+                    <a href="${escapeHtml(waShareHref)}" target="_blank" rel="noopener noreferrer" class="share-btn" title="Share on WhatsApp" aria-label="Share on WhatsApp"><i class="fab fa-whatsapp"></i></a>
+                    <a href="${escapeHtml(liShareHref)}" target="_blank" rel="noopener noreferrer" class="share-btn" title="Share on LinkedIn" aria-label="Share on LinkedIn"><i class="fab fa-linkedin-in"></i></a>
+                    <a href="${escapeHtml(xShareHref)}" target="_blank" rel="noopener noreferrer" class="share-btn" title="Share on X" aria-label="Share on X"><i class="fab fa-x-twitter"></i></a>
+                    <button type="button" class="share-btn" onclick="copyArticleUrl(this)" title="Copy article link" aria-label="Copy link"><i class="fas fa-link"></i></button>
+                </div>
             </div>
         </div>
     </section>
@@ -636,10 +723,10 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
                 <div class="cta-band">
                     <div>
-                        <h3>Require Legal Counsel on This Matter?</h3>
-                        <p>Engage Law Wheels Services LLP for Title Due Diligence, Sale Deed Registration, Noida/GNIDA/YEIDA Authority Compliances, UP-RERA, or Global NRI Tax &amp; FEMA Advisory.</p>
+                        <h3>${ctaHeading}</h3>
+                        <p>${ctaBody}</p>
                     </div>
-                    <a href="${SITE_URL}/contact" class="btn-nav-solid" style="padding:11px 20px;">Schedule Consultation</a>
+                    <a href="${escapeHtml(ctaPrimaryHref)}" class="btn-nav-solid" style="padding:11px 20px;">${ctaPrimaryLabel}</a>
                 </div>
 
                 <div class="article-disclaimer">
@@ -648,7 +735,14 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
                 <div class="back-row">
                     <a href="${SITE_URL}/blog" class="btn-back-blog"><i class="fas fa-arrow-left"></i> All Publications</a>
-                    <a href="https://wa.me/918126828661?text=${encodeURIComponent('Hello Law Wheels Services LLP, I read your legal article: ' + rawTitle + ' and would like a consultation.')}" target="_blank" rel="noopener noreferrer" class="btn-nav-solid" style="background:#16A34A;color:#fff;padding:10px 18px;"><i class="fab fa-whatsapp me-1"></i> Consult on WhatsApp</a>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <div class="share-bar" aria-label="Share article">
+                            <a href="${escapeHtml(waShareHref)}" target="_blank" rel="noopener noreferrer" class="share-btn share-btn-light" title="Share on WhatsApp"><i class="fab fa-whatsapp"></i></a>
+                            <a href="${escapeHtml(liShareHref)}" target="_blank" rel="noopener noreferrer" class="share-btn share-btn-light" title="Share on LinkedIn"><i class="fab fa-linkedin-in"></i></a>
+                            <button type="button" class="share-btn share-btn-light" onclick="copyArticleUrl(this)" title="Copy clean .com URL"><i class="fas fa-link"></i></button>
+                        </div>
+                        <a href="${escapeHtml(waConsultHref)}" target="_blank" rel="noopener noreferrer" class="btn-nav-solid" style="background:#16A34A;color:#fff;padding:10px 18px;"><i class="fab fa-whatsapp me-1"></i> Consult on WhatsApp</a>
+                    </div>
                 </div>
             </div>
         </article>
@@ -662,6 +756,18 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             <p class="mb-0 small" style="color:#64748B;">&copy; 2026 LAW WHEELS SERVICES LLP. All Rights Reserved.</p>
         </div>
     </footer>
+
+    <script>
+        function copyArticleUrl(btn) {
+            var url = '${cleanCanonicalUrl}';
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(url).then(function() {
+                    btn.innerHTML = '<i class="fas fa-check"></i>';
+                    setTimeout(function() { btn.innerHTML = '<i class="fas fa-link"></i>'; }, 1800);
+                }).catch(function() {});
+            }
+        }
+    </script>
 </body>
 </html>`;
 
@@ -684,7 +790,7 @@ app.get('/share/:slug', (req, res) => {
 });
 
 // ==========================================
-// 7. BLOG API ROUTES (CLEAN SLUGS + EDIT SUPPORT)
+// 7. BLOG API ROUTES (CUSTOM SLUGS + EDIT SUPPORT)
 // ==========================================
 app.get('/posts', apiLimiter, async (req, res) => {
     try {
@@ -728,7 +834,7 @@ app.get('/posts/:slug', apiLimiter, async (req, res) => {
             if (post) {
                 const parsedHtml = renderPostContent(post.content);
                 let aiSummary = (post.seoDescription && String(post.seoDescription).trim())
-                    || stripHtml(parsedHtml).substring(0, 160).replace(/\s+/g, ' ').trim();
+                    || stripHtml(parsedHtml).substring(0, 160).trim();
                 if (!post.seoDescription && aiSummary.length >= 160) aiSummary += '...';
 
                 processedPost = {
@@ -749,7 +855,8 @@ app.get('/posts/:slug', apiLimiter, async (req, res) => {
 
 app.post('/add-post', formLimiter, upload.single('image'), async (req, res) => {
     try {
-        const postSlug = await generateUniqueSlug(req.body.title, Post, 'legal-insight');
+        const slugSeed = (req.body.customSlug && String(req.body.customSlug).trim()) || req.body.title;
+        const postSlug = await generateUniqueSlug(slugSeed, Post, 'legal-insight');
         const newPost = new Post({
             title: req.body.title,
             slug: postSlug,
@@ -764,7 +871,7 @@ app.post('/add-post', formLimiter, upload.single('image'), async (req, res) => {
         cache.flushAll();
         res.json(savedPost);
     } catch (err) {
-        if (err.code === 11000) return res.status(409).json({ message: 'Title already exists.' });
+        if (err.code === 11000) return res.status(409).json({ message: 'Title or slug already exists.' });
         res.status(400).json({ error: 'Error saving post', details: err.message });
     }
 });
