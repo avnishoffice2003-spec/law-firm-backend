@@ -20,8 +20,12 @@ const PORT = process.env.PORT || 3000;
 // CRITICAL FOR RENDER: Trust reverse proxy so rate-limit reads real client IPs
 app.set('trust proxy', 1);
 
-// Canonical non-www domain (100% synced with frontend canonicals, robots.txt & netlify.toml)
-const SITE_URL = 'https://lawwheelsservices.co.in';
+// Canonical non-www .com domain (100% synced with frontend canonicals, robots.txt & Netlify)
+const SITE_URL = (process.env.SITE_URL || 'https://lawwheelsservices.com').replace(/\/+$/, '');
+const AVNISH_URL = 'https://avnish.lawwheelsservices.com';
+
+// Real static page last-modified date (update only when static pages actually change)
+const STATIC_LASTMOD = '2026-12-29';
 
 // ==========================================
 // 1. PERFORMANCE CACHE & SECURITY LIMITERS
@@ -48,9 +52,15 @@ const formLimiter = rateLimit({
 // 2. CORS & SECURITY CONFIGURATION
 // ==========================================
 const whitelist = [
-    'https://peppy-klepon-999ed1.netlify.app',
-    'https://www.lawwheelsservices.co.in',
+    'https://lawwheelsservices.com',
+    'https://www.lawwheelsservices.com',
+    'https://avnish.lawwheelsservices.com',
+    // Keep legacy .co.in origins during 30-day migration window so cached sessions never fail
     'https://lawwheelsservices.co.in',
+    'https://www.lawwheelsservices.co.in',
+    'https://avnish.lawwheelsservices.co.in',
+    'https://avnish.lawwheelservices.co.in',
+    'https://peppy-klepon-999ed1.netlify.app',
     'http://127.0.0.1:5500',
     'http://localhost:5500',
     'http://localhost:3000'
@@ -67,13 +77,15 @@ const corsOptions = {
 };
 
 app.use(cors(corsOptions));
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+// 2mb limit prevents failures on rich SunEditor articles with pasted MS Word tables
+app.use(express.json({ limit: '2mb' }));
+app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
     next();
 });
 
@@ -113,7 +125,7 @@ if (!dbURI || (!dbURI.startsWith('mongodb://') && !dbURI.startsWith('mongodb+srv
 mongoose.connect(dbURI)
     .then(() => {
         console.log('Successfully connected to LWS MongoDB Cluster!');
-        app.listen(PORT, () => console.log(`LWS Backend running on port ${PORT}`));
+        app.listen(PORT, () => console.log(`LWS Backend running on port ${PORT} | SITE_URL=${SITE_URL}`));
     })
     .catch(err => {
         console.error('MONGODB CONNECTION FAILED:', err.message);
@@ -167,33 +179,40 @@ const escapeRegex = (str) => String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\
 
 // Lightweight Keep-Alive Health Check (Use with UptimeRobot / cron-job.org)
 app.get('/health', (req, res) => {
-    res.status(200).json({ status: 'ok', service: 'LWS Backend', timestamp: new Date().toISOString() });
+    res.status(200).json({
+        status: 'ok',
+        service: 'LWS Backend',
+        siteUrl: SITE_URL,
+        timestamp: new Date().toISOString()
+    });
 });
 
 // ==========================================
-// 5. DYNAMIC XML SITEMAP (CLEAN CANONICAL URLS)
+// 5. DYNAMIC XML SITEMAP (GOOGLE-COMPLIANT LASTMOD + CLEAN .COM URLS)
 // ==========================================
 app.get('/sitemap.xml', async (req, res) => {
     try {
-        const cacheKey = 'xml_sitemap_v2';
+        const cacheKey = 'xml_sitemap_v3_com';
         let xml = cache.get(cacheKey);
 
         if (!xml) {
             const posts = await Post.find().select('slug createdAt updatedAt').sort({ createdAt: -1 });
-            const today = new Date().toISOString().split('T')[0];
+            const latestPostDate = posts.length > 0 && (posts[0].updatedAt || posts[0].createdAt)
+                ? new Date(posts[0].updatedAt || posts[0].createdAt).toISOString().split('T')[0]
+                : STATIC_LASTMOD;
 
             const staticPages = [
-                { path: '/', priority: '1.0', changefreq: 'weekly' },
-                { path: '/services', priority: '0.95', changefreq: 'weekly' },
-                { path: '/nri-desk', priority: '0.95', changefreq: 'weekly' },
-                { path: '/calculator', priority: '0.90', changefreq: 'monthly' },
-                { path: '/about', priority: '0.85', changefreq: 'monthly' },
-                { path: '/store', priority: '0.85', changefreq: 'monthly' },
-                { path: '/blog', priority: '0.90', changefreq: 'daily' },
-                { path: '/testimonials', priority: '0.80', changefreq: 'weekly' },
-                { path: '/useful-links', priority: '0.80', changefreq: 'monthly' },
-                { path: '/careers', priority: '0.80', changefreq: 'weekly' },
-                { path: '/contact', priority: '0.90', changefreq: 'monthly' }
+                { path: '/', priority: '1.0', changefreq: 'weekly', lastmod: latestPostDate },
+                { path: '/services', priority: '0.95', changefreq: 'weekly', lastmod: STATIC_LASTMOD },
+                { path: '/nri-desk', priority: '0.95', changefreq: 'weekly', lastmod: STATIC_LASTMOD },
+                { path: '/calculator', priority: '0.90', changefreq: 'monthly', lastmod: STATIC_LASTMOD },
+                { path: '/about', priority: '0.85', changefreq: 'monthly', lastmod: STATIC_LASTMOD },
+                { path: '/store', priority: '0.85', changefreq: 'monthly', lastmod: STATIC_LASTMOD },
+                { path: '/blog', priority: '0.90', changefreq: 'daily', lastmod: latestPostDate },
+                { path: '/testimonials', priority: '0.80', changefreq: 'weekly', lastmod: STATIC_LASTMOD },
+                { path: '/useful-links', priority: '0.80', changefreq: 'monthly', lastmod: STATIC_LASTMOD },
+                { path: '/careers', priority: '0.80', changefreq: 'weekly', lastmod: STATIC_LASTMOD },
+                { path: '/contact', priority: '0.90', changefreq: 'monthly', lastmod: STATIC_LASTMOD }
             ];
 
             xml = `<?xml version="1.0" encoding="UTF-8"?>\n`;
@@ -202,7 +221,7 @@ app.get('/sitemap.xml', async (req, res) => {
             staticPages.forEach(page => {
                 xml += `  <url>\n`;
                 xml += `    <loc>${SITE_URL}${page.path}</loc>\n`;
-                xml += `    <lastmod>${today}</lastmod>\n`;
+                xml += `    <lastmod>${page.lastmod}</lastmod>\n`;
                 xml += `    <changefreq>${page.changefreq}</changefreq>\n`;
                 xml += `    <priority>${page.priority}</priority>\n`;
                 xml += `  </url>\n`;
@@ -212,7 +231,7 @@ app.get('/sitemap.xml', async (req, res) => {
                 if (post.slug) {
                     const lastMod = (post.updatedAt || post.createdAt)
                         ? new Date(post.updatedAt || post.createdAt).toISOString().split('T')[0]
-                        : today;
+                        : STATIC_LASTMOD;
                     xml += `  <url>\n`;
                     xml += `    <loc>${SITE_URL}/blog/${encodeURIComponent(post.slug)}</loc>\n`;
                     xml += `    <lastmod>${lastMod}</lastmod>\n`;
@@ -236,11 +255,13 @@ app.get('/sitemap.xml', async (req, res) => {
 });
 
 // ==========================================
-// 6. FULL SSR BLOG ROUTING (INSTITUTIONAL DESIGN + VALID SEO/GEO SCHEMA)
+// 6. FULL SSR BLOG ROUTING (E-E-A-T + GEO/AEO + AI OVERVIEWS READY)
 // ==========================================
 app.get('/blog/:slug', apiLimiter, async (req, res) => {
     try {
-        const cacheKey = `ssr_blog_v3_${req.params.slug}`;
+        const cleanSlug = encodeURIComponent(req.params.slug);
+        const cleanCanonicalUrl = `${SITE_URL}/blog/${cleanSlug}`;
+        const cacheKey = `ssr_blog_v4_com_${req.params.slug}`;
         let htmlTemplate = cache.get(cacheKey);
 
         if (!htmlTemplate) {
@@ -280,45 +301,77 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
             const imageUrl = post.imageUrl || `${SITE_URL}/lwslogo.png`;
             const safeImageUrl = escapeHtml(imageUrl);
-            const cleanCanonicalUrl = `${SITE_URL}/blog/${encodeURIComponent(post.slug)}`;
             const publishDate = post.createdAt ? new Date(post.createdAt).toISOString() : new Date().toISOString();
             const modifiedDate = post.updatedAt ? new Date(post.updatedAt).toISOString() : publishDate;
             const displayDate = post.createdAt
                 ? new Date(post.createdAt).toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: 'numeric' })
                 : 'Recent Publication';
 
-            // Valid Schema.org Graph (BlogPosting + BreadcrumbList + LegalService)
+            const isAvnish = /avnish/i.test(rawAuthor);
+            const authorUrl = isAvnish ? `${AVNISH_URL}/leadership` : `${SITE_URL}/about`;
+            const authorJobTitle = isAvnish
+                ? 'Advocate & Practicing Company Secretary (ACS), Designated Partner'
+                : 'Legal Author, Law Wheels Services LLP';
+
+            // Unified Knowledge Graph Schema (BlogPosting + WebPage + BreadcrumbList + Organization/LegalService)
             const schema = {
                 '@context': 'https://schema.org',
                 '@graph': [
                     {
+                        '@type': ['LegalService', 'Organization'],
+                        '@id': `${SITE_URL}/#organization`,
+                        'name': 'Law Wheels Services LLP',
+                        'url': `${SITE_URL}/`,
+                        'telephone': '+91-8126828661',
+                        'email': 'legal@lawwheelsservices.co.in',
+                        'logo': {
+                            '@type': 'ImageObject',
+                            '@id': `${SITE_URL}/#logo`,
+                            'url': `${SITE_URL}/lwslogo.png`
+                        },
+                        'subOrganization': {
+                            '@type': 'ProfessionalService',
+                            'name': 'Avnish S & Associates',
+                            'url': `${AVNISH_URL}/`
+                        }
+                    },
+                    {
+                        '@type': 'WebPage',
+                        '@id': cleanCanonicalUrl,
+                        'url': cleanCanonicalUrl,
+                        'name': rawTitle,
+                        'inLanguage': 'en-IN',
+                        'isPartOf': { '@id': `${SITE_URL}/#website` }
+                    },
+                    {
                         '@type': 'BlogPosting',
                         '@id': `${cleanCanonicalUrl}#article`,
-                        'mainEntityOfPage': { '@type': 'WebPage', '@id': cleanCanonicalUrl },
+                        'mainEntityOfPage': { '@id': cleanCanonicalUrl },
                         'headline': rawTitle,
                         'description': plainTextDesc,
                         'image': [imageUrl],
                         'articleSection': rawCategory,
+                        'inLanguage': 'en-IN',
+                        'isAccessibleForFree': true,
                         'wordCount': wordCount,
                         'datePublished': publishDate,
                         'dateModified': modifiedDate,
+                        'speakable': {
+                            '@type': 'SpeakableSpecification',
+                            'cssSelector': ['.article-h1', '.legal-prose p:first-of-type']
+                        },
                         'author': {
                             '@type': 'Person',
                             'name': rawAuthor,
-                            'jobTitle': 'Founder & Designated Partner'
+                            'jobTitle': authorJobTitle,
+                            'url': authorUrl,
+                            'worksFor': { '@id': `${SITE_URL}/#organization` }
                         },
-                        'publisher': {
-                            '@type': 'LegalService',
-                            'name': 'Law Wheels Services LLP',
-                            'url': `${SITE_URL}/`,
-                            'logo': {
-                                '@type': 'ImageObject',
-                                'url': `${SITE_URL}/lwslogo.png`
-                            }
-                        }
+                        'publisher': { '@id': `${SITE_URL}/#organization` }
                     },
                     {
                         '@type': 'BreadcrumbList',
+                        '@id': `${cleanCanonicalUrl}#breadcrumb`,
                         'itemListElement': [
                             { '@type': 'ListItem', 'position': 1, 'name': 'Home', 'item': `${SITE_URL}/` },
                             { '@type': 'ListItem', 'position': 2, 'name': 'Legal Insights', 'item': `${SITE_URL}/blog` },
@@ -331,7 +384,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             const safeSchemaJson = JSON.stringify(schema).replace(/</g, '\\u003c');
 
             htmlTemplate = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en-IN">
 <head>
     <!-- Google Tag Manager -->
     <script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
@@ -364,13 +417,18 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
     <link rel="icon" type="image/png" sizes="16x16" href="${SITE_URL}/favicon-16x16.png">
     <link rel="icon" type="image/x-icon" href="${SITE_URL}/favicon.ico">
 
-    <!-- Open Graph & Twitter Meta -->
+    <!-- Open Graph, Article Freshness & Twitter Meta -->
+    <meta property="og:locale" content="en_IN">
     <meta property="og:title" content="${fullTitle}">
     <meta property="og:description" content="${safeDesc}">
     <meta property="og:image" content="${safeImageUrl}">
     <meta property="og:url" content="${cleanCanonicalUrl}">
     <meta property="og:type" content="article">
     <meta property="og:site_name" content="Law Wheels Services LLP">
+    <meta property="article:published_time" content="${publishDate}">
+    <meta property="article:modified_time" content="${modifiedDate}">
+    <meta property="article:section" content="${safeCategory}">
+    <meta property="article:author" content="${safeAuthor}">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="${fullTitle}">
     <meta name="twitter:description" content="${safeDesc}">
@@ -426,6 +484,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         .article-h1 { font-family: 'Playfair Display', serif; font-size: clamp(1.9rem, 3.8vw, 2.9rem); font-weight: 700; line-height: 1.2; color: #fff; margin-bottom: 18px; }
         .article-meta { display: flex; flex-wrap: wrap; gap: 18px; font-size: 0.86rem; color: #CBD5E1; }
         .article-meta i { color: var(--lws-gold); margin-right: 6px; }
+        .article-meta a { color: #fff; text-decoration: underline; text-decoration-color: rgba(197, 160, 89, 0.6); }
 
         /* Article Paper */
         .article-wrap { max-width: 960px; margin: 0 auto; padding: 44px 20px 80px; }
@@ -506,8 +565,8 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             <span class="article-cat-pill">${safeCategory}</span>
             <h1 class="article-h1">${safeTitle}</h1>
             <div class="article-meta">
-                <span><i class="fas fa-user-tie"></i> <strong>${safeAuthor}</strong></span>
-                <span><i class="far fa-calendar-alt"></i> ${escapeHtml(displayDate)}</span>
+                <span><i class="fas fa-user-tie"></i> <a href="${escapeHtml(authorUrl)}" rel="author"><strong>${safeAuthor}</strong></a></span>
+                <span><i class="far fa-calendar-alt"></i> <time datetime="${publishDate}">${escapeHtml(displayDate)}</time></span>
                 <span><i class="far fa-clock"></i> ${readTimeMins} min read</span>
             </div>
         </div>
@@ -515,7 +574,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
 
     <main class="article-wrap">
         <article class="article-sheet">
-            ${post.imageUrl ? `<img src="${safeImageUrl}" class="article-hero-img" alt="${safeImageAlt}">` : ''}
+            ${post.imageUrl ? `<img src="${safeImageUrl}" class="article-hero-img" alt="${safeImageAlt}" loading="eager">` : ''}
             <div class="article-pad">
                 <div class="legal-prose">
                     ${parsedContent}
@@ -545,7 +604,7 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
         <div class="lws-container text-center">
             <p class="mb-2 text-white fw-bold" style="font-family:'Montserrat',sans-serif;letter-spacing:0.6px;">LAW WHEELS SERVICES LLP — Corporate Real Estate Consultants</p>
             <p class="mb-2 small">Head Office: Office No. T-93F, 2nd Floor, Galaxy Blue Sapphire Plaza, Sector-4, Greater Noida West – 201308 &nbsp;|&nbsp; Noida Chamber: Chamber No. 72, Sub-Registrar Office, Sector-33, Noida – 201301</p>
-            <p class="mb-2 small"><a href="tel:+918126828661">+91 8126828661</a> &nbsp;|&nbsp; <a href="mailto:legal@lawwheelsservices.co.in">legal@lawwheelsservices.co.in</a> &nbsp;|&nbsp; <a href="${SITE_URL}/nri-desk">NRI Help Desk</a> &nbsp;|&nbsp; <a href="${SITE_URL}/services">Practice Areas</a></p>
+            <p class="mb-2 small"><a href="tel:+918126828661">+91 8126828661</a> &nbsp;|&nbsp; <a href="mailto:legal@lawwheelsservices.co.in">legal@lawwheelsservices.co.in</a> &nbsp;|&nbsp; <a href="${SITE_URL}/nri-desk">NRI Help Desk</a> &nbsp;|&nbsp; <a href="${SITE_URL}/services">Practice Areas</a> &nbsp;|&nbsp; <a href="${AVNISH_URL}/">Avnish S &amp; Associates (CS Wing)</a></p>
             <p class="mb-0 small" style="color:#64748B;">&copy; 2026 LAW WHEELS SERVICES LLP. All Rights Reserved.</p>
         </div>
     </footer>
@@ -555,6 +614,8 @@ app.get('/blog/:slug', apiLimiter, async (req, res) => {
             cache.set(cacheKey, htmlTemplate);
         }
 
+        // Enterprise HTTP Canonical Header (protects against direct Render URL indexing)
+        res.set('Link', `<${cleanCanonicalUrl}>; rel="canonical"`);
         res.set('Content-Type', 'text/html; charset=utf-8');
         res.send(htmlTemplate);
     } catch (err) {
